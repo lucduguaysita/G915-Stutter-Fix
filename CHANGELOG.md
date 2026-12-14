@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## [3.4.1] - 2026-12-14
+
+### Added
+- **Add a custom executable for profile switching.** **Tray → Game profile switching → Add custom
+  executable...** picks any `.exe` and the profile to activate while that program is running. The
+  mapping is saved in `GameProfileMap`, so the program is recognized even when it is not on the
+  downloaded game list. **Mapped executables** lists the current mappings; click one to remove it.
+
 ## [3.4.0] - 2026-08-19
 
 ### Added

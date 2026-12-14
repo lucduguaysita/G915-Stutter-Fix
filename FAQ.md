@@ -124,7 +124,10 @@ game is running, that manual choice holds until the game closes and is not saved
 default, and the submenu's status line shows what is currently in effect.
 
 It is **off by default**, so nothing changes unless you enable it. Configure the behavior with
-`AutoSwitchProfilesForGames`, `GameProfileMap`, and `DefaultGameProfile` in `config.json`.
+`AutoSwitchProfilesForGames`, `GameProfileMap`, and `DefaultGameProfile` in `config.json`. You can add
+a program that is not on the game list from **Tray → Game profile switching → Add custom executable...**:
+pick the `.exe` and the profile to use while it runs. **Mapped executables** lists those mappings and
+can remove one.
 
 ## Does the game auto-switch feature need an internet connection?
 

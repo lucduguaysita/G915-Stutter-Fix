@@ -54,6 +54,11 @@ namespace KeyboardRepeatFilter
 
         public void Start() => _timer.Start();
 
+        // Runs one poll immediately on the calling (UI) thread. Used after the known
+        // set changes so an executable the user just mapped is picked up without
+        // waiting out the interval, including when that program is already running.
+        public void PollNow() => Poll();
+
         // Stops polling and forgets the current game silently (no GameStopped),
         // because the caller that disables the watcher handles any revert itself.
         // Clearing _current means a later Start() re-detects a game that is still
