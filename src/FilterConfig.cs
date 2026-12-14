@@ -148,6 +148,9 @@ namespace KeyboardRepeatFilter
         // Per-game profile overrides for auto-switching: process EXE name (case-
         // insensitive) -> profile file name (with or without ".json"). Any detected
         // game NOT listed here uses DefaultGameProfile. WoW clients map to WoW.
+        // Keys are also treated as known games, so an executable added from the tray
+        // ("Add custom executable...") switches profiles even when it is not on the
+        // downloaded games list.
         public Dictionary<string, string> GameProfileMap { get; set; } =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {

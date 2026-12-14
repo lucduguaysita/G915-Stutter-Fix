@@ -14,7 +14,7 @@ is an optional version check at startup, which you can disable to keep it fully 
 app and your system is exactly as it was. User reports confirm it eliminates the stutter/double-keypress
 problem on affected G915/G915X units, and it's small enough to read end-to-end in a coffee break.
 
-> **Version 3.4.0**, Windows 10/11 x64 · .NET Framework 4.8 · MIT licensed · offline (optional startup version check, can be disabled)
+> **Version 3.4.1**, Windows 10/11 x64 · .NET Framework 4.8 · MIT licensed · offline (optional startup version check, can be disabled)
 >
 > **macOS:** see [`macos/README.md`](macos/README.md) — native menu-bar filter (same debounce algorithm via `CGEventTap`).
 
@@ -30,6 +30,13 @@ problem on affected G915/G915X units, and it's small enough to read end-to-end i
 | `GameListUpdater.exe` | Network-isolated companion, launched on demand from the tray, that downloads Discord's public detectable-games list and writes `games.txt` for the auto-switch-profiles-for-games feature. |
 
 ---
+
+## What's new in 3.4.1
+
+- **Add a custom executable for profile switching.** **Tray → Game profile switching → Add custom
+  executable...** picks any `.exe` and the profile to activate while that program is running. The
+  mapping is saved in `GameProfileMap`, so it works even when that program is not on the downloaded
+  game list. **Mapped executables** lists the current mappings; click one to remove it.
 
 ## What's new in 3.4.0
 
@@ -287,6 +294,11 @@ downloads the list and writes `games.txt` next to the app. The resident tray app
 that call, so with the feature off (the default) nothing new touches the network or watches your
 processes. Configure the mapping with `AutoSwitchProfilesForGames`, `GameProfileMap`, and
 `DefaultGameProfile` in `config.json`.
+
+To map a program that is not on that list, or to send one program to a specific profile, choose
+**Tray → Game profile switching → Add custom executable...**, pick the `.exe`, and choose the profile.
+The mapping is saved in `GameProfileMap` and is recognized even before any game list is downloaded.
+**Mapped executables** lists the current mappings; click one to remove it.
 
 > This feature was contributed by [**@Timmaykc**](https://github.com/Timmaykc). Thank you!
 

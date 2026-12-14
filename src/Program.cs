@@ -291,6 +291,14 @@ namespace KeyboardRepeatFilter
             _autoGameItem = new MenuItem("Auto-switch profiles for games") { Checked = _config.AutoSwitchProfilesForGames };
             _autoGameItem.Click += (s, e) => ToggleAutoGameSwitch();
             gamesMenu.MenuItems.Add(_autoGameItem);
+            gamesMenu.MenuItems.Add(new MenuItem("Add custom executable...", (s, e) => AddCustomExecutable()));
+            // A MenuItem with no children is not a submenu: clicking it does nothing
+            // and its Popup event never runs. Fill it now, and again when this menu
+            // opens, so the list exists before Windows creates the submenu.
+            var mappedMenu = new MenuItem("Mapped executables");
+            RebuildMappedExeMenu(mappedMenu);
+            gamesMenu.MenuItems.Add(mappedMenu);
+            gamesMenu.Popup += (s, e) => RebuildMappedExeMenu(mappedMenu);
             gamesMenu.MenuItems.Add(new MenuItem("Check for game list update", (s, e) => StartGameListUpdate()));
             _gameStatusItem = new MenuItem("-") { Enabled = false };
             gamesMenu.MenuItems.Add(_gameStatusItem);
@@ -1275,6 +1283,495 @@ namespace KeyboardRepeatFilter
                 LogLifecycle("GameAutoSwitch", "disabled");
             }
             UpdateGameStatusItem();
+        }
+
+        // Tray: pick any program and the profile to activate while that program is
+        // running. The executable is stored by file name in GameProfileMap, which the
+        // watcher already treats as a known game, so it does not have to appear on
+        // the downloaded games list.
+        private static void AddCustomExecutable()
+        {
+            using (var dialog = new OpenFileDialog())
+            {
+                dialog.Title = "Choose an executable";
+                dialog.Filter = "Programs (*.exe)|*.exe";
+                dialog.CheckFileExists = true;
+                dialog.Multiselect = false;
+
+                if (ShowDialogInFront(dialog) != DialogResult.OK)
+                    return;
+
+                string exeName = Path.GetFileName(dialog.FileName);
+                if (!IsSwitchableExeName(exeName))
+                {
+                    ShowMessage(
+                        "Choose a program file ending in .exe.",
+                        "Game profile switching", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
+                if (IsAppCompanionExe(exeName))
+                {
+                    ShowMessage(
+                        exeName + " is part of this app and cannot be used for profile switching.",
+                        "Game profile switching", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
+                string existing = FindMappedProfile(exeName);
+                if (existing != null)
+                {
+                    var replace = ShowMessage(
+                        exeName + " already switches to " + existing + ".\r\n\r\nReplace that profile?",
+                        "Game profile switching", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                    if (replace != DialogResult.Yes)
+                        return;
+                }
+
+                string profile = PromptForProfile(exeName, existing);
+                if (profile == null)
+                    return;
+
+                if (!CommitGameProfileMapping(exeName, profile))
+                    return;
+
+                string extra = GameAutoSwitchEnabled
+                    ? ""
+                    : "\r\n\r\nAuto-switch is off. Turn on \"Auto-switch profiles for games\" for this to take effect.";
+                ShowMessage(
+                    exeName + " will switch to the " + profile + " profile while it is running." + extra,
+                    "Game profile switching", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
+
+        // Filled before the submenu is shown. Rebuilding inside this item's own
+        // Popup is too late: Windows has already created the menu from the previous
+        // items, so a clear-and-add there leaves the click with nothing to open.
+        // Clicking an entry removes that mapping.
+        private static void RebuildMappedExeMenu(MenuItem menu)
+        {
+            menu.MenuItems.Clear();
+
+            var entries = new List<KeyValuePair<string, string>>();
+            if (_config?.GameProfileMap != null)
+            {
+                foreach (var kv in _config.GameProfileMap)
+                {
+                    if (string.IsNullOrWhiteSpace(kv.Key)) continue;
+                    entries.Add(new KeyValuePair<string, string>(kv.Key.Trim(), kv.Value ?? ""));
+                }
+            }
+
+            if (entries.Count == 0)
+            {
+                menu.MenuItems.Add(new MenuItem("(none)") { Enabled = false });
+                return;
+            }
+
+            entries.Sort((a, b) => string.Compare(a.Key, b.Key, StringComparison.OrdinalIgnoreCase));
+            menu.MenuItems.Add(new MenuItem("Click an entry to remove it") { Enabled = false });
+            menu.MenuItems.Add(new MenuItem("-"));
+
+            foreach (var kv in entries)
+            {
+                string exe = kv.Key;
+                string profile = string.IsNullOrWhiteSpace(kv.Value) ? "(default game profile)" : kv.Value;
+                var item = new MenuItem(MenuLabel(exe + "  →  " + profile));
+                item.Click += (s, e) => ConfirmRemoveMappedExe(exe);
+                menu.MenuItems.Add(item);
+            }
+        }
+
+        private static void ConfirmRemoveMappedExe(string exeName)
+        {
+            string profile = FindMappedProfile(exeName);
+            string usingProfile = string.IsNullOrWhiteSpace(profile) ? "its current profile" : "the " + profile + " profile";
+            var answer = ShowMessage(
+                "Stop switching profiles for " + exeName + "?\r\n\r\n" +
+                "It will no longer switch to " + usingProfile + ". If it is still on the downloaded game list, it will use the default game profile instead.",
+                "Game profile switching", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (answer != DialogResult.Yes)
+                return;
+
+            RemoveMappedExeKey(exeName);
+            bool saved = WriteGameProfileMapping(exeName, null);
+            ApplyKnownGames(exeName);
+            LogLifecycle("GameProfileUnmapped", exeName);
+            UpdateGameStatusItem();
+            if (!saved)
+                return;
+        }
+
+        // Returns the profile file name (no extension) the user picked, or null if
+        // they cancelled or there is nothing to pick.
+        private static string PromptForProfile(string exeName, string currentProfile)
+        {
+            var profiles = FindProfileFiles();
+            if (profiles.Count == 0)
+            {
+                ShowMessage(
+                    "No profiles were found next to the application.\r\nAdd a profile .json file in this folder first.",
+                    "Game profile switching", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return null;
+            }
+
+            using (var form = new Form())
+            {
+                form.Text = "Custom executable";
+                form.FormBorderStyle = FormBorderStyle.FixedDialog;
+                form.StartPosition = FormStartPosition.CenterScreen;
+                form.MinimizeBox = false;
+                form.MaximizeBox = false;
+                form.ShowInTaskbar = true;
+                form.TopMost = true;
+                form.AutoScaleMode = AutoScaleMode.Font;
+                form.ClientSize = new Size(420, 128);
+
+                var label = new Label
+                {
+                    Text = "When " + exeName + " is running, switch to:",
+                    Left = 12,
+                    Top = 12,
+                    Width = 396,
+                    Height = 32
+                };
+                var combo = new ComboBox
+                {
+                    Left = 12,
+                    Top = 48,
+                    Width = 396,
+                    DropDownStyle = ComboBoxStyle.DropDownList
+                };
+                foreach (var profile in profiles)
+                {
+                    string caption = PathsEqual(profile.Path, ConfigFilePath)
+                        ? "(default) " + profile.Name
+                        : profile.Name;
+                    combo.Items.Add(caption);
+                }
+
+                int selected = IndexOfProfile(profiles, currentProfile);
+                if (selected < 0) selected = IndexOfProfile(profiles, _config?.DefaultGameProfile);
+                if (selected < 0) selected = IndexOfProfile(profiles, Path.GetFileNameWithoutExtension(_activeConfigPath ?? ""));
+                combo.SelectedIndex = selected >= 0 ? selected : 0;
+
+                var ok = new Button { Text = "Add", DialogResult = DialogResult.OK, Left = 232, Top = 88, Width = 84 };
+                var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Left = 324, Top = 88, Width = 84 };
+                form.AcceptButton = ok;
+                form.CancelButton = cancel;
+                form.Controls.Add(label);
+                form.Controls.Add(combo);
+                form.Controls.Add(ok);
+                form.Controls.Add(cancel);
+
+                if (ShowDialogInFront(form) != DialogResult.OK || combo.SelectedIndex < 0)
+                    return null;
+
+                return profiles[combo.SelectedIndex].Name;
+            }
+        }
+
+        private static int IndexOfProfile(List<(string Path, string Name)> profiles, string profileName)
+        {
+            if (string.IsNullOrWhiteSpace(profileName))
+                return -1;
+
+            string bare = profileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+                ? Path.GetFileNameWithoutExtension(profileName)
+                : profileName;
+
+            for (int i = 0; i < profiles.Count; i++)
+            {
+                if (string.Equals(profiles[i].Name, bare, StringComparison.OrdinalIgnoreCase))
+                    return i;
+            }
+            return -1;
+        }
+
+        // True when auto-switch is on from the user's point of view. The tray
+        // checkmark is the source of truth: loading a game profile replaces _config,
+        // and that file often omits AutoSwitchProfilesForGames (so it reads as off)
+        // even while the watcher is still running.
+        private static bool GameAutoSwitchEnabled =>
+            _autoGameItem != null ? _autoGameItem.Checked : (_config != null && _config.AutoSwitchProfilesForGames);
+
+        private static bool IsSwitchableExeName(string exeName)
+        {
+            return !string.IsNullOrWhiteSpace(exeName)
+                && exeName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                && exeName.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
+        }
+
+        // The filter, the heatmap, and the game-list updater are always running or
+        // short-lived companions. Mapping one of them would switch profiles for the
+        // whole time this app is open, or not at all.
+        private static bool IsAppCompanionExe(string exeName)
+        {
+            return string.Equals(exeName, "KeyboardRepeatFilter.exe", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(exeName, "KeyboardHeatmap.exe", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(exeName, "GameListUpdater.exe", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string FindMappedProfile(string exeName)
+        {
+            if (_config?.GameProfileMap == null || string.IsNullOrWhiteSpace(exeName))
+                return null;
+
+            foreach (var kv in _config.GameProfileMap)
+            {
+                if (string.Equals(kv.Key, exeName, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(kv.Value))
+                    return kv.Value;
+            }
+            return null;
+        }
+
+        private static void RemoveMappedExeKey(string exeName)
+        {
+            if (_config?.GameProfileMap == null || string.IsNullOrWhiteSpace(exeName))
+                return;
+
+            string found = null;
+            foreach (var key in _config.GameProfileMap.Keys)
+            {
+                if (string.Equals(key, exeName, StringComparison.OrdinalIgnoreCase))
+                {
+                    found = key;
+                    break;
+                }
+            }
+            if (found != null)
+                _config.GameProfileMap.Remove(found);
+        }
+
+        // Updates the live map and writes the single entry into every config that
+        // should still have it after a game exits: the active file, config.json, and
+        // the profile to restore. profileName null removes the entry. Returns false
+        // when a write failed (the caller should not announce success).
+        private static bool CommitGameProfileMapping(string exeName, string profileName)
+        {
+            if (_config.GameProfileMap == null)
+                _config.GameProfileMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            RemoveMappedExeKey(exeName);
+            _config.GameProfileMap[exeName] = profileName;
+
+            bool saved = WriteGameProfileMapping(exeName, profileName);
+            ApplyKnownGames(exeName);
+            LogLifecycle("GameProfileMapped", exeName + " -> " + profileName);
+            UpdateGameStatusItem();
+            return saved;
+        }
+
+        private static void ApplyKnownGames(string changedExe)
+        {
+            if (_gameWatcher == null || !GameAutoSwitchEnabled)
+                return;
+
+            // Snapshot before the poll. A none->running transition is handled by
+            // OnGameStarted. A game that was already running is left on its current
+            // profile by the watcher, so a mapping change for that same executable
+            // has to be applied here.
+            string alreadyRunning = _runningGameExe;
+            _gameWatcher.SetKnownGames(LoadKnownGameExes());
+            _gameWatcher.Start();
+            _gameWatcher.PollNow();
+
+            if (alreadyRunning != null
+                && string.Equals(alreadyRunning, changedExe, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(alreadyRunning, _runningGameExe, StringComparison.OrdinalIgnoreCase))
+            {
+                ReapplyRunningGameProfile();
+            }
+        }
+
+        // Points the running game at whatever profile its mapping now names. Keeps
+        // the profile to restore on exit when one was already captured.
+        private static void ReapplyRunningGameProfile()
+        {
+            if (_manualOverrideDuringGame || string.IsNullOrEmpty(_runningGameExe))
+                return;
+
+            string profileName = ResolveGameProfileName(_runningGameExe);
+            if (string.IsNullOrWhiteSpace(profileName))
+            {
+                UpdateGameStatusItem();
+                return;
+            }
+
+            string targetPath = ResolveProfilePath(profileName);
+            if (targetPath == null)
+            {
+                LogLifecycle("GameProfileMissing", $"game={_runningGameExe}, profile='{profileName}' not found; leaving profile unchanged");
+                UpdateGameStatusItem();
+                return;
+            }
+
+            if (PathsEqual(targetPath, _activeConfigPath))
+            {
+                UpdateGameStatusItem();
+                return;
+            }
+
+            if (!_gameProfileActive)
+                _preGameProfilePath = _activeConfigPath;
+
+            if (ActivateProfile(targetPath))
+            {
+                _gameProfileActive = true;
+                RefreshTrayForActiveProfile();
+                LogLifecycle("GameProfileActivated", $"game={_runningGameExe} -> {Path.GetFileName(targetPath)}");
+            }
+            UpdateGameStatusItem();
+        }
+
+        private static bool WriteGameProfileMapping(string exeName, string profileNameOrNull)
+        {
+            bool ok = true;
+            foreach (var path in GameProfileMapTargets())
+            {
+                if (!PatchGameProfileMapEntry(path, exeName, profileNameOrNull))
+                    ok = false;
+            }
+
+            if (!ok)
+            {
+                ShowMessage(
+                    "The mapping was updated for this session, but it could not be saved to every profile file.\r\n\r\nSee the log for GameProfileMapSaveError.",
+                    "Game profile switching", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            return ok;
+        }
+
+        // Active profile, the base config.json (the file documented for this map and
+        // the one loaded before a startup profile), and the profile a running game
+        // will revert to. Duplicates are skipped.
+        private static List<string> GameProfileMapTargets()
+        {
+            var targets = new List<string>();
+            AddMapTarget(targets, _activeConfigPath ?? ConfigFilePath);
+            AddMapTarget(targets, ConfigFilePath);
+            AddMapTarget(targets, _preGameProfilePath);
+            return targets;
+        }
+
+        private static void AddMapTarget(List<string> targets, string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return;
+            foreach (var existing in targets)
+            {
+                if (PathsEqual(existing, path))
+                    return;
+            }
+            targets.Add(path);
+        }
+
+        // Inserts or removes one GameProfileMap entry. A file that does not have a
+        // map yet is given the built-in default map first, so adding a program does
+        // not drop the WoW mappings that were only implied by the code defaults, and
+        // removing one of those defaults stays removed. Other settings in the file
+        // are left as they are. Returns false on failure.
+        private static bool PatchGameProfileMapEntry(string path, string exeName, string profileNameOrNull)
+        {
+            try
+            {
+                var obj = File.Exists(path)
+                    ? JToken.Parse(File.ReadAllText(path)) as JObject ?? new JObject()
+                    : new JObject();
+
+                JObject map = obj["GameProfileMap"] is JObject existing
+                    ? (JObject)existing.DeepClone()
+                    : DefaultGameProfileMap();
+
+                var remove = new List<string>();
+                foreach (var prop in map.Properties())
+                {
+                    if (string.Equals(prop.Name, exeName, StringComparison.OrdinalIgnoreCase))
+                        remove.Add(prop.Name);
+                }
+                foreach (var name in remove)
+                    map.Remove(name);
+
+                if (profileNameOrNull != null)
+                    map[exeName] = profileNameOrNull;
+
+                obj["GameProfileMap"] = map;
+                File.WriteAllText(path, obj.ToString(Formatting.Indented));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LogLifecycle("GameProfileMapSaveError", path + ": " + ex.Message);
+                return false;
+            }
+        }
+
+        // The map a config file behaves as when it omits GameProfileMap. Taken from
+        // a fresh FilterConfig so the tray and the code defaults cannot drift.
+        private static JObject DefaultGameProfileMap()
+        {
+            var map = new JObject();
+            var defaults = new FilterConfig().GameProfileMap;
+            if (defaults == null)
+                return map;
+
+            foreach (var kv in defaults)
+            {
+                if (!string.IsNullOrWhiteSpace(kv.Key))
+                    map[kv.Key] = kv.Value;
+            }
+            return map;
+        }
+
+        // A tray menu treats '&' as an accelerator marker.
+        private static string MenuLabel(string text) =>
+            string.IsNullOrEmpty(text) ? "" : text.Replace("&", "&&");
+
+        // Shows a dialog in front of other windows. The app has no main window, so an
+        // unowned dialog from the tray often opens behind whatever is focused.
+        private static DialogResult ShowDialogInFront(CommonDialog dialog)
+        {
+            using (var owner = CreateDialogOwner())
+            {
+                owner.Show();
+                return dialog.ShowDialog(owner);
+            }
+        }
+
+        private static DialogResult ShowDialogInFront(Form dialog)
+        {
+            using (var owner = CreateDialogOwner())
+            {
+                owner.Show();
+                var result = dialog.ShowDialog(owner);
+                // Drop ownership before the owner is disposed. Disposing an owner
+                // also disposes the dialog it owns, and the caller still reads the
+                // form after this returns.
+                dialog.Owner = null;
+                return result;
+            }
+        }
+
+        private static DialogResult ShowMessage(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon)
+        {
+            using (var owner = CreateDialogOwner())
+            {
+                owner.Show();
+                return MessageBox.Show(owner, text, caption, buttons, icon);
+            }
+        }
+
+        private static Form CreateDialogOwner()
+        {
+            return new Form
+            {
+                TopMost = true,
+                ShowInTaskbar = false,
+                StartPosition = FormStartPosition.CenterScreen,
+                FormBorderStyle = FormBorderStyle.None,
+                Size = new Size(1, 1),
+                Opacity = 0
+            };
         }
 
         // Reflects the current game-switch state in the disabled status line so the
